@@ -1,0 +1,368 @@
+use std::mem;
+
+use chrono::{DateTime, Utc};
+
+use crate::error::DomainError;
+use crate::patient::ClinicNumber;
+
+/// Identifies a visit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct VisitId(pub u64);
+
+/// Identifies a member of staff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StaffId(pub u32);
+
+/// Measurements taken at triage. (Step 3 replaces these plain numbers with validated types.)
+#[derive(Debug, Clone, PartialEq)]
+pub struct Vitals {
+    pub temperature_c: f32,
+    pub systolic: u16,
+    pub diastolic: u16,
+    pub pulse: u16,
+    pub weight_kg: f32,
+}
+
+/// Who is seeing the patient, and since when.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Consultation {
+    pub doctor: StaffId,
+    pub started_at: DateTime<Utc>,
+}
+
+/// The doctor's findings and what the visit costs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Assessment {
+    pub diagnosis: String,
+    pub charges_ugx: u64,
+}
+
+/// The payment that completed the visit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Payment {
+    pub amount_ugx: u64,
+    pub paid_at: DateTime<Utc>,
+}
+
+/// Where a visit is in the clinic. Each stage holds exactly the data gathered so far.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stage {
+    Registered,
+    Triaged(Vitals),
+    InConsultation(Vitals, Consultation),
+    AwaitingPayment(Vitals, Consultation, Assessment),
+    Completed(Vitals, Consultation, Assessment, Payment),
+    Cancelled { reason: String },
+}
+
+impl Stage {
+    /// A short name for messages.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Stage::Registered => "registered",
+            Stage::Triaged(..) => "triaged",
+            Stage::InConsultation(..) => "in consultation",
+            Stage::AwaitingPayment(..) => "awaiting payment",
+            Stage::Completed(..) => "completed",
+            Stage::Cancelled { .. } => "cancelled",
+        }
+    }
+}
+
+/// One patient's trip through the clinic.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Visit {
+    id: VisitId,
+    patient: ClinicNumber,
+    reason: String,
+    opened_at: DateTime<Utc>,
+    stage: Stage,
+}
+
+impl Visit {
+    /// Open a new visit at reception.
+    pub fn open(
+        id: VisitId,
+        patient: ClinicNumber,
+        reason: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Self, DomainError> {
+        let reason = reason.trim();
+        if reason.is_empty() {
+            return Err(DomainError::EmptyReason);
+        }
+        Ok(Visit {
+            id,
+            patient,
+            reason: reason.to_string(),
+            opened_at: now,
+            stage: Stage::Registered,
+        })
+    }
+
+    pub fn id(&self) -> VisitId {
+        self.id
+    }
+
+    pub fn patient(&self) -> &ClinicNumber {
+        &self.patient
+    }
+
+    pub fn reason(&self) -> &str {
+        &self.reason
+    }
+
+    pub fn opened_at(&self) -> DateTime<Utc> {
+        self.opened_at
+    }
+
+    pub fn stage(&self) -> &Stage {
+        &self.stage
+    }
+
+    /// Nurse: record vitals. Only from Registered.
+    pub fn triage(&mut self, vitals: Vitals) -> Result<(), DomainError> {
+        match self.stage {
+            Stage::Registered => {
+                self.stage = Stage::Triaged(vitals);
+                Ok(())
+            }
+            _ => Err(self.invalid("triage")),
+        }
+    }
+
+    /// Doctor: start seeing the patient. Only from Triaged.
+    pub fn start_consultation(
+        &mut self,
+        doctor: StaffId,
+        now: DateTime<Utc>,
+    ) -> Result<(), DomainError> {
+        match mem::replace(&mut self.stage, Stage::Registered) {
+            Stage::Triaged(vitals) => {
+                let consultation = Consultation {
+                    doctor,
+                    started_at: now,
+                };
+                self.stage = Stage::InConsultation(vitals, consultation);
+                Ok(())
+            }
+            other => {
+                self.stage = other;
+                Err(self.invalid("start consultation"))
+            }
+        }
+    }
+
+    /// Doctor: record the diagnosis and charges. Only from InConsultation.
+    pub fn record_assessment(
+        &mut self,
+        diagnosis: &str,
+        charges_ugx: u64,
+    ) -> Result<(), DomainError> {
+        let diagnosis = diagnosis.trim();
+        if diagnosis.is_empty() {
+            return Err(DomainError::EmptyDiagnosis);
+        }
+        match mem::replace(&mut self.stage, Stage::Registered) {
+            Stage::InConsultation(vitals, consultation) => {
+                let assessment = Assessment {
+                    diagnosis: diagnosis.to_string(),
+                    charges_ugx,
+                };
+                self.stage = Stage::AwaitingPayment(vitals, consultation, assessment);
+                Ok(())
+            }
+            other => {
+                self.stage = other;
+                Err(self.invalid("record assessment"))
+            }
+        }
+    }
+
+    /// Cashier: record payment, which completes the visit. Only from AwaitingPayment,
+    /// and only for the exact amount charged.
+    pub fn record_payment(
+        &mut self,
+        amount_ugx: u64,
+        now: DateTime<Utc>,
+    ) -> Result<(), DomainError> {
+        match mem::replace(&mut self.stage, Stage::Registered) {
+            Stage::AwaitingPayment(vitals, consultation, assessment) => {
+                if amount_ugx != assessment.charges_ugx {
+                    let due = assessment.charges_ugx;
+                    self.stage = Stage::AwaitingPayment(vitals, consultation, assessment);
+                    return Err(DomainError::PaymentMismatch {
+                        paid: amount_ugx,
+                        due,
+                    });
+                }
+                let payment = Payment {
+                    amount_ugx,
+                    paid_at: now,
+                };
+                self.stage = Stage::Completed(vitals, consultation, assessment, payment);
+                Ok(())
+            }
+            other => {
+                self.stage = other;
+                Err(self.invalid("record payment"))
+            }
+        }
+    }
+
+    /// Reception: cancel the visit. Only before the consultation starts.
+    pub fn cancel(&mut self, reason: &str) -> Result<(), DomainError> {
+        let reason = reason.trim();
+        if reason.is_empty() {
+            return Err(DomainError::EmptyCancellationReason);
+        }
+        match self.stage {
+            Stage::Registered | Stage::Triaged(_) => {
+                self.stage = Stage::Cancelled {
+                    reason: reason.to_string(),
+                };
+                Ok(())
+            }
+            _ => Err(self.invalid("cancel")),
+        }
+    }
+
+    /// The error for an action that isn't allowed in the current stage.
+    fn invalid(&self, action: &'static str) -> DomainError {
+        DomainError::InvalidVisitTransition {
+            visit: self.id,
+            stage: self.stage.name(),
+            action,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn now() -> DateTime<Utc> {
+        "2026-12-24T09:00:00Z".parse().unwrap()
+    }
+
+    fn later() -> DateTime<Utc> {
+        "2026-12-24T09:45:00Z".parse().unwrap()
+    }
+
+    fn vitals() -> Vitals {
+        Vitals {
+            temperature_c: 37.2,
+            systolic: 120,
+            diastolic: 80,
+            pulse: 72,
+            weight_kg: 64.5,
+        }
+    }
+
+    fn visit() -> Visit {
+        Visit::open(
+            VisitId(1),
+            ClinicNumber::from_sequence(1),
+            "Headache",
+            now(),
+        )
+        .unwrap()
+    }
+
+    /// A visit that has reached AwaitingPayment, charged 15,000 UGX.
+    fn visit_awaiting_payment() -> Visit {
+        let mut v = visit();
+        v.triage(vitals()).unwrap();
+        v.start_consultation(StaffId(7), now()).unwrap();
+        v.record_assessment("Tension headache", 15_000).unwrap();
+        v
+    }
+
+    #[test]
+    fn open_trims_the_reason_and_rejects_an_empty_one() {
+        let v = Visit::open(VisitId(1), ClinicNumber::from_sequence(1), " Cough ", now()).unwrap();
+        assert_eq!(v.reason(), "Cough");
+        assert_eq!(v.stage(), &Stage::Registered);
+
+        let blank = Visit::open(VisitId(1), ClinicNumber::from_sequence(1), "  ", now());
+        assert_eq!(blank, Err(DomainError::EmptyReason));
+    }
+
+    #[test]
+    fn full_visit_reaches_completed() {
+        let mut v = visit_awaiting_payment();
+        v.record_payment(15_000, later()).unwrap();
+        match v.stage() {
+            Stage::Completed(kept_vitals, consultation, assessment, payment) => {
+                assert_eq!(kept_vitals, &vitals());
+                assert_eq!(consultation.doctor, StaffId(7));
+                assert_eq!(assessment.diagnosis, "Tension headache");
+                assert_eq!(payment.paid_at, later());
+            }
+            other => panic!("expected completed, got {}", other.name()),
+        }
+    }
+
+    #[test]
+    fn consultation_needs_triage_first() {
+        let mut v = visit();
+        assert_eq!(
+            v.start_consultation(StaffId(7), now()),
+            Err(DomainError::InvalidVisitTransition {
+                visit: VisitId(1),
+                stage: "registered",
+                action: "start consultation",
+            })
+        );
+    }
+
+    #[test]
+    fn failed_transition_leaves_stage_unchanged() {
+        let mut v = visit_awaiting_payment();
+        let before = v.clone();
+        assert!(v.start_consultation(StaffId(8), later()).is_err());
+        assert!(v.record_assessment("Flu", 5_000).is_err());
+        assert_eq!(v, before);
+    }
+
+    #[test]
+    fn wrong_payment_is_rejected_and_changes_nothing() {
+        let mut v = visit_awaiting_payment();
+        let before = v.clone();
+        assert_eq!(
+            v.record_payment(10_000, later()),
+            Err(DomainError::PaymentMismatch {
+                paid: 10_000,
+                due: 15_000,
+            })
+        );
+        assert_eq!(v, before);
+    }
+
+    #[test]
+    fn empty_diagnosis_is_rejected() {
+        let mut v = visit();
+        v.triage(vitals()).unwrap();
+        v.start_consultation(StaffId(7), now()).unwrap();
+        assert_eq!(
+            v.record_assessment("  ", 15_000),
+            Err(DomainError::EmptyDiagnosis)
+        );
+        assert_eq!(v.stage().name(), "in consultation");
+    }
+
+    #[test]
+    fn cancel_works_before_consultation() {
+        let mut v = visit();
+        v.triage(vitals()).unwrap();
+        v.cancel("Patient left").unwrap();
+        assert_eq!(v.stage().name(), "cancelled");
+    }
+
+    #[test]
+    fn cancel_is_refused_once_consultation_has_started() {
+        let mut v = visit_awaiting_payment();
+        assert!(v.cancel("Patient left").is_err());
+        assert_eq!(v.stage().name(), "awaiting payment");
+    }
+}
