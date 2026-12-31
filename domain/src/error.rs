@@ -3,7 +3,7 @@ use thiserror::Error;
 
 use crate::visit::VisitId;
 
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Error)]
 pub enum DomainError {
     #[error("invalid clinic number '{0}' (expected CLN- followed by 6 digits)")]
     InvalidClinicNumber(String),
@@ -25,4 +25,13 @@ pub enum DomainError {
     EmptyDiagnosis,
     #[error("payment of {paid} UGX does not match charges of {due} UGX")]
     PaymentMismatch { paid: u64, due: u64 },
+
+    #[error("temperature {0} °C is outside 30–45 °C")]
+    TemperatureOutOfRange(f32),
+    #[error("blood pressure {systolic}/{diastolic} is not a possible reading")]
+    InvalidBloodPressure { systolic: u16, diastolic: u16 },
+    #[error("pulse {0} is outside 20–250 beats per minute")]
+    PulseOutOfRange(u16),
+    #[error("weight {0} kg is outside 0.3–400 kg")]
+    WeightOutOfRange(f32),
 }
