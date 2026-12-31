@@ -75,7 +75,23 @@ impl BloodPressure {
         }
     }
 }
+/// Body weight in kilograms.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+pub struct Weight(f32);
 
+impl Weight {
+    pub fn from_kg(value: f32) -> Result<Self, DomainError> {
+        if /* value is in 0.3..=400.0 */ {
+            /* success: wrap value in Weight */
+        } else {
+            /* failure: DomainError::WeightOutOfRange */
+        }
+    }
+
+    pub fn kg(self) -> f32 {
+        self.0
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
