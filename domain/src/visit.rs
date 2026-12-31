@@ -74,11 +74,13 @@ pub struct Visit {
 impl Visit {
     /// Open a new visit at reception.
     pub fn open(
+        by: Role,
         id: VisitId,
         patient: ClinicNumber,
         reason: &str,
         now: DateTime<Utc>,
     ) -> Result<Self, DomainError> {
+        by.require(Action::OpenVisit)?;
         let reason = reason.trim();
         if reason.is_empty() {
             return Err(DomainError::EmptyReason);
@@ -113,7 +115,8 @@ impl Visit {
     }
 
     /// Nurse: record vitals. Only from Registered.
-    pub fn triage(&mut self, vitals: Vitals) -> Result<(), DomainError> {
+    pub fn triage(&mut self, by: Role, vitals: Vitals) -> Result<(), DomainError> {
+        by.require(Action::RecordVitals)?;
         match self.stage {
             Stage::Registered => {
                 self.stage = Stage::Triaged(vitals);
@@ -126,9 +129,11 @@ impl Visit {
     /// Doctor: start seeing the patient. Only from Triaged.
     pub fn start_consultation(
         &mut self,
+        by: Role,
         doctor: StaffId,
         now: DateTime<Utc>,
     ) -> Result<(), DomainError> {
+        by.require(Action::StartConsultation)?;
         match mem::replace(&mut self.stage, Stage::Registered) {
             Stage::Triaged(vitals) => {
                 let consultation = Consultation {
@@ -148,9 +153,11 @@ impl Visit {
     /// Doctor: record the diagnosis and charges. Only from InConsultation.
     pub fn record_assessment(
         &mut self,
+        by: Role,
         diagnosis: &str,
         charges_ugx: u64,
     ) -> Result<(), DomainError> {
+        by.require(Action::RecordAssessment)?;
         let diagnosis = diagnosis.trim();
         if diagnosis.is_empty() {
             return Err(DomainError::EmptyDiagnosis);
@@ -205,7 +212,8 @@ impl Visit {
     }
 
     /// Reception: cancel the visit. Only before the consultation starts.
-    pub fn cancel(&mut self, reason: &str) -> Result<(), DomainError> {
+    pub fn cancel(&mut self, by: Role, reason: &str) -> Result<(), DomainError> {
+        by.require(Action::CancelVisit)?;
         let reason = reason.trim();
         if reason.is_empty() {
             return Err(DomainError::EmptyCancellationReason);
@@ -255,6 +263,7 @@ mod tests {
 
     fn visit() -> Visit {
         Visit::open(
+            Role::Receptionist,
             VisitId(1),
             ClinicNumber::from_sequence(1),
             "Headache",
@@ -266,19 +275,34 @@ mod tests {
     /// A visit that has reached AwaitingPayment, charged 15,000 UGX.
     fn visit_awaiting_payment() -> Visit {
         let mut v = visit();
-        v.triage(vitals()).unwrap();
-        v.start_consultation(StaffId(7), now()).unwrap();
-        v.record_assessment("Tension headache", 15_000).unwrap();
+        v.triage(Role::Nurse, vitals()).unwrap();
+        v.start_consultation(Role::Doctor, StaffId(7), now())
+            .unwrap();
+        v.record_assessment(Role::Doctor, "Tension headache", 15_000)
+            .unwrap();
         v
     }
 
     #[test]
     fn open_trims_the_reason_and_rejects_an_empty_one() {
-        let v = Visit::open(VisitId(1), ClinicNumber::from_sequence(1), " Cough ", now()).unwrap();
+        let v = Visit::open(
+            Role::Receptionist,
+            VisitId(1),
+            ClinicNumber::from_sequence(1),
+            " Cough ",
+            now(),
+        )
+        .unwrap();
         assert_eq!(v.reason(), "Cough");
         assert_eq!(v.stage(), &Stage::Registered);
 
-        let blank = Visit::open(VisitId(1), ClinicNumber::from_sequence(1), "  ", now());
+        let blank = Visit::open(
+            Role::Receptionist,
+            VisitId(1),
+            ClinicNumber::from_sequence(1),
+            "  ",
+            now(),
+        );
         assert_eq!(blank, Err(DomainError::EmptyReason));
     }
 
@@ -301,7 +325,7 @@ mod tests {
     fn consultation_needs_triage_first() {
         let mut v = visit();
         assert_eq!(
-            v.start_consultation(StaffId(7), now()),
+            v.start_consultation(Role::Doctor, StaffId(7), now()),
             Err(DomainError::InvalidVisitTransition {
                 visit: VisitId(1),
                 stage: "registered",
@@ -314,8 +338,11 @@ mod tests {
     fn failed_transition_leaves_stage_unchanged() {
         let mut v = visit_awaiting_payment();
         let before = v.clone();
-        assert!(v.start_consultation(StaffId(8), later()).is_err());
-        assert!(v.record_assessment("Flu", 5_000).is_err());
+        assert!(
+            v.start_consultation(Role::Doctor, StaffId(8), later())
+                .is_err()
+        );
+        assert!(v.record_assessment(Role::Doctor, "Flu", 5_000).is_err());
         assert_eq!(v, before);
     }
 
@@ -336,10 +363,11 @@ mod tests {
     #[test]
     fn empty_diagnosis_is_rejected() {
         let mut v = visit();
-        v.triage(vitals()).unwrap();
-        v.start_consultation(StaffId(7), now()).unwrap();
+        v.triage(Role::Nurse, vitals()).unwrap();
+        v.start_consultation(Role::Doctor, StaffId(7), now())
+            .unwrap();
         assert_eq!(
-            v.record_assessment("  ", 15_000),
+            v.record_assessment(Role::Doctor, "  ", 15_000),
             Err(DomainError::EmptyDiagnosis)
         );
         assert_eq!(v.stage().name(), "in consultation");
@@ -348,15 +376,15 @@ mod tests {
     #[test]
     fn cancel_works_before_consultation() {
         let mut v = visit();
-        v.triage(vitals()).unwrap();
-        v.cancel("Patient left").unwrap();
+        v.triage(Role::Nurse, vitals()).unwrap();
+        v.cancel(Role::Receptionist, "Patient left").unwrap();
         assert_eq!(v.stage().name(), "cancelled");
     }
 
     #[test]
     fn cancel_is_refused_once_consultation_has_started() {
         let mut v = visit_awaiting_payment();
-        assert!(v.cancel("Patient left").is_err());
+        assert!(v.cancel(Role::Receptionist, "Patient left").is_err());
         assert_eq!(v.stage().name(), "awaiting payment");
     }
 
@@ -372,5 +400,69 @@ mod tests {
             })
         );
         assert_eq!(v, before);
+    }
+
+    /// The error for `role` trying to do `action`.
+    fn not_allowed(role: Role, action: Action) -> Result<(), DomainError> {
+        Err(DomainError::NotAllowed { role, action })
+    }
+
+    #[test]
+    fn only_a_receptionist_can_open_a_visit() {
+        let result = Visit::open(
+            Role::Cashier,
+            VisitId(1),
+            ClinicNumber::from_sequence(1),
+            "Cough",
+            now(),
+        );
+        assert_eq!(
+            result.map(|_| ()),
+            not_allowed(Role::Cashier, Action::OpenVisit)
+        );
+    }
+
+    #[test]
+    fn only_a_nurse_can_triage() {
+        let mut v = visit();
+        assert_eq!(
+            v.triage(Role::Cashier, vitals()),
+            not_allowed(Role::Cashier, Action::RecordVitals)
+        );
+        assert_eq!(v.stage(), &Stage::Registered);
+    }
+
+    #[test]
+    fn only_a_doctor_can_start_a_consultation() {
+        let mut v = visit();
+        v.triage(Role::Nurse, vitals()).unwrap();
+        assert_eq!(
+            v.start_consultation(Role::Nurse, StaffId(7), now()),
+            not_allowed(Role::Nurse, Action::StartConsultation)
+        );
+        assert_eq!(v.stage().name(), "triaged");
+    }
+
+    #[test]
+    fn only_a_doctor_can_record_an_assessment() {
+        let mut v = visit();
+        v.triage(Role::Nurse, vitals()).unwrap();
+        v.start_consultation(Role::Doctor, StaffId(7), now())
+            .unwrap();
+        assert_eq!(
+            v.record_assessment(Role::Nurse, "Flu", 5_000),
+            not_allowed(Role::Nurse, Action::RecordAssessment)
+        );
+        assert_eq!(v.stage().name(), "in consultation");
+    }
+
+    #[test]
+    fn only_a_receptionist_can_cancel() {
+        let mut v = visit();
+        assert_eq!(
+            v.cancel(Role::Doctor, "Patient left"),
+            not_allowed(Role::Doctor, Action::CancelVisit)
+        );
+        assert_eq!(v.stage(), &Stage::Registered);
     }
 }
