@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 
 use crate::error::DomainError;
 use crate::patient::ClinicNumber;
+use crate::staff::{Action, Role};
 use crate::vitals::Vitals;
 
 /// Identifies a visit.
@@ -174,9 +175,11 @@ impl Visit {
     /// and only for the exact amount charged.
     pub fn record_payment(
         &mut self,
+        by: Role,
         amount_ugx: u64,
         now: DateTime<Utc>,
     ) -> Result<(), DomainError> {
+        by.require(Action::RecordPayment)?;
         match mem::replace(&mut self.stage, Stage::Registered) {
             Stage::AwaitingPayment(vitals, consultation, assessment) => {
                 if amount_ugx != assessment.charges_ugx {
@@ -282,7 +285,7 @@ mod tests {
     #[test]
     fn full_visit_reaches_completed() {
         let mut v = visit_awaiting_payment();
-        v.record_payment(15_000, later()).unwrap();
+        v.record_payment(Role::Cashier, 15_000, later()).unwrap();
         match v.stage() {
             Stage::Completed(kept_vitals, consultation, assessment, payment) => {
                 assert_eq!(kept_vitals, &vitals());
@@ -321,7 +324,7 @@ mod tests {
         let mut v = visit_awaiting_payment();
         let before = v.clone();
         assert_eq!(
-            v.record_payment(10_000, later()),
+            v.record_payment(Role::Cashier, 10_000, later()),
             Err(DomainError::PaymentMismatch {
                 paid: 10_000,
                 due: 15_000,
@@ -355,5 +358,19 @@ mod tests {
         let mut v = visit_awaiting_payment();
         assert!(v.cancel("Patient left").is_err());
         assert_eq!(v.stage().name(), "awaiting payment");
+    }
+
+    #[test]
+    fn only_a_cashier_can_record_payment() {
+        let mut v = visit_awaiting_payment();
+        let before = v.clone();
+        assert_eq!(
+            v.record_payment(Role::Nurse, 15_000, later()),
+            Err(DomainError::NotAllowed {
+                role: Role::Nurse,
+                action: Action::RecordPayment,
+            })
+        );
+        assert_eq!(v, before);
     }
 }

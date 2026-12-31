@@ -1,8 +1,9 @@
 use chrono::NaiveDate;
 use thiserror::Error;
-
+ 
+use crate::staff::{Action, Role};
 use crate::visit::VisitId;
-
+ 
 #[derive(Debug, Clone, PartialEq, Error)]
 pub enum DomainError {
     #[error("invalid clinic number '{0}' (expected CLN- followed by 6 digits)")]
@@ -25,7 +26,7 @@ pub enum DomainError {
     EmptyDiagnosis,
     #[error("payment of {paid} UGX does not match charges of {due} UGX")]
     PaymentMismatch { paid: u64, due: u64 },
-
+ 
     #[error("temperature {0} °C is outside 30–45 °C")]
     TemperatureOutOfRange(f32),
     #[error("blood pressure {systolic}/{diastolic} is not a possible reading")]
@@ -34,4 +35,8 @@ pub enum DomainError {
     PulseOutOfRange(u16),
     #[error("weight {0} kg is outside 0.3–400 kg")]
     WeightOutOfRange(f32),
+ 
+    #[error("role {role:?} is not allowed to do {action:?}")]
+    NotAllowed { role: Role, action: Action },
 }
+ 

@@ -1,3 +1,5 @@
+use crate::error::DomainError;
+
 /// What a member of staff does at the clinic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
@@ -30,9 +32,18 @@ impl Role {
                 self == Role::Receptionist
             }
             Action::RecordVitals => self == Role::Nurse,
-            Action::StartConsultation | Action::RecordAssessment => todo!(),
-            Action::RecordPayment => todo!(),
+            Action::StartConsultation | Action::RecordAssessment => self == Role::Doctor,
+            Action::RecordPayment => self == Role::Cashier,
             Action::ManageStaff | Action::ReadAuditLog => self == Role::Admin,
+        }
+    }
+
+    /// Ok if this role may do `action`, otherwise a NotAllowed error.
+    pub fn require(self, action: Action) -> Result<(), DomainError> {
+        if self.can(action) {
+            Ok(())
+        } else {
+            Err(DomainError::NotAllowed { role: self, action })
         }
     }
 }
