@@ -56,11 +56,6 @@ pub struct BloodPressure {
 
 impl BloodPressure {
     pub fn new(systolic: u16, diastolic: u16) -> Result<Self, DomainError> {
-        // 1. systolic must be in 40..=300
-        // 2. diastolic must be in 20..=200
-        // 3. systolic must be greater than diastolic
-        // All three true: Ok(BloodPressure { systolic, diastolic })
-        // Otherwise: Err(DomainError::InvalidBloodPressure { systolic, diastolic })
         if (40..=300).contains(&systolic) && (20..=200).contains(&diastolic) && systolic > diastolic
         {
             Ok(BloodPressure {
@@ -74,17 +69,32 @@ impl BloodPressure {
             })
         }
     }
+
+    pub fn systolic(self) -> u16 {
+        self.systolic
+    }
+
+    pub fn diastolic(self) -> u16 {
+        self.diastolic
+    }
 }
+
+impl fmt::Display for BloodPressure {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{}/{}", self.systolic, self.diastolic)
+    }
+}
+
 /// Body weight in kilograms.
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
 pub struct Weight(f32);
 
 impl Weight {
     pub fn from_kg(value: f32) -> Result<Self, DomainError> {
-        if /* value is in 0.3..=400.0 */ {
-            /* success: wrap value in Weight */
+        if (0.3..=400.0).contains(&value) {
+            Ok(Weight(value))
         } else {
-            /* failure: DomainError::WeightOutOfRange */
+            Err(DomainError::WeightOutOfRange(value))
         }
     }
 
@@ -92,6 +102,16 @@ impl Weight {
         self.0
     }
 }
+
+/// Measurements taken at triage.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Vitals {
+    pub temperature: Temperature,
+    pub blood_pressure: BloodPressure,
+    pub pulse: Pulse,
+    pub weight: Weight,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,5 +121,35 @@ mod tests {
         assert!(BloodPressure::new(120, 80).is_ok());
         assert!(BloodPressure::new(80, 120).is_err());
         assert!(BloodPressure::new(80, 80).is_err());
+    }
+
+    #[test]
+    fn weight_rejects_zero() {
+        assert!(Weight::from_kg(0.0).is_err());
+        assert!(Weight::from_kg(3.2).is_ok());
+    }
+
+    #[test]
+    fn temperature_accepts_the_limits() {
+        assert!(Temperature::from_celsius(30.0).is_ok());
+        assert!(Temperature::from_celsius(45.0).is_ok());
+    }
+
+    #[test]
+    fn temperature_rejects_a_missing_decimal_point() {
+        assert!(Temperature::from_celsius(372.0).is_err());
+    }
+
+    #[test]
+    fn temperature_rejects_nan() {
+        assert!(Temperature::from_celsius(f32::NAN).is_err());
+    }
+
+    #[test]
+    fn pulse_checks_both_ends() {
+        assert!(Pulse::from_bpm(19).is_err());
+        assert!(Pulse::from_bpm(20).is_ok());
+        assert!(Pulse::from_bpm(250).is_ok());
+        assert!(Pulse::from_bpm(251).is_err());
     }
 }

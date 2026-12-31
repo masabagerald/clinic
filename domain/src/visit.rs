@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 
 use crate::error::DomainError;
 use crate::patient::ClinicNumber;
+use crate::vitals::Vitals;
 
 /// Identifies a visit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -12,16 +13,6 @@ pub struct VisitId(pub u64);
 /// Identifies a member of staff.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StaffId(pub u32);
-
-/// Measurements taken at triage. (Step 3 replaces these plain numbers with validated types.)
-#[derive(Debug, Clone, PartialEq)]
-pub struct Vitals {
-    pub temperature_c: f32,
-    pub systolic: u16,
-    pub diastolic: u16,
-    pub pulse: u16,
-    pub weight_kg: f32,
-}
 
 /// Who is seeing the patient, and since when.
 #[derive(Debug, Clone, PartialEq)]
@@ -240,6 +231,7 @@ impl Visit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vitals::{BloodPressure, Pulse, Temperature, Weight};
 
     fn now() -> DateTime<Utc> {
         "2026-12-24T09:00:00Z".parse().unwrap()
@@ -251,11 +243,10 @@ mod tests {
 
     fn vitals() -> Vitals {
         Vitals {
-            temperature_c: 37.2,
-            systolic: 120,
-            diastolic: 80,
-            pulse: 72,
-            weight_kg: 64.5,
+            temperature: Temperature::from_celsius(37.2).unwrap(),
+            blood_pressure: BloodPressure::new(120, 80).unwrap(),
+            pulse: Pulse::from_bpm(72).unwrap(),
+            weight: Weight::from_kg(64.5).unwrap(),
         }
     }
 
