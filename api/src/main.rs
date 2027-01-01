@@ -1,28 +1,24 @@
-use std::time::{Duration, Instant};
+use axum::Router;
+use axum::routing::get;
+use tokio::net::TcpListener;
 
-use tokio::time::sleep;
-
-/// Pretend to ask a database for a patient's name. Takes 2 seconds.
-async fn find_patient() -> String {
-    println!("patient: asking...");
-    sleep(Duration::from_secs(2)).await;
-    println!("patient: got it");
-    "Akello Grace".to_string()
+/// Answers GET /
+async fn home() -> &'static str {
+    "Welcome to the clinic API\n"
 }
 
-/// Pretend to ask a database how many visits they have had. Takes 1 second.
-async fn count_visits() -> u32 {
-    println!("visits:  asking...");
-    sleep(Duration::from_secs(1)).await;
-    println!("visits:  got it");
-    3
+/// Answers GET /health: a quick way to check that the server is running.
+async fn health() -> &'static str {
+    "ok\n"
 }
 
 #[tokio::main]
 async fn main() {
-    let start = Instant::now();
+    let app = Router::new()
+        .route("/", get(home))
+        .route("/health", get(health));
 
-    let (patient, visits) = tokio::join!(find_patient(), count_visits());
-    let seconds = start.elapsed().as_secs_f32();
-    println!("{patient} has had {visits} visits (took {seconds:.1} seconds)");
+    let listener = TcpListener::bind("127.0.0.1:3001").await.unwrap();
+    println!("Listening on http://127.0.0.1:3001 (Ctrl+C to stop)");
+    axum::serve(listener, app).await.unwrap();
 }
