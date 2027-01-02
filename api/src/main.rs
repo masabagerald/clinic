@@ -1,5 +1,8 @@
 use axum::routing::get;
 use axum::{Json, Router};
+use chrono::{Local, NaiveDate};
+use clinic_domain::error::DomainError;
+use clinic_domain::patient::{Patient, PatientName, Gender};
 use serde::Serialize;
 use tokio::net::TcpListener;
 
@@ -21,21 +24,46 @@ async fn health() -> &'static str {
     "ok\n"
 }
 
-/// Answers GET /patients with a list. These patients are invented.
+/// Copy what the outside world may see from a patient.
+fn to_response(patient: &Patient, today: NaiveDate) -> PatientResponse {
+    PatientResponse {
+        clinic_number: patient.clinic_number().to_string(),
+        name: patient.name().to_string(),
+        age: patient.age_on(today), // TODO: work out the real age
+    }
+}
+
+/// A date written directly in our own code.
+fn date(year: i32, month: u32, day: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(year, month, day).expect("a real date")
+}
+
+/// Invented patients, until we have a database.
+fn example_patients(today: NaiveDate) -> Result<Vec<Patient>, DomainError> {
+    let akello = Patient::register(
+        "CLN-000001".parse()?,
+        PatientName::new("Akello Grace")?,
+        Gender::Female,
+        date(1990, 6, 15),
+        None,
+        today,
+    )?;
+    let okello = Patient::register(
+        "CLN-000002".parse()?,
+        PatientName::new("Okello James")?,
+        Gender::Male,
+        date(2018, 3, 10),
+        None,
+        today,
+    )?;
+    Ok(vec![akello, okello])
+}
+
+/// Answers GET /patients with a list.
 async fn list_patients() -> Json<Vec<PatientResponse>> {
-    let patients = vec![
-        PatientResponse {
-            clinic_number: "CLN-000001".to_string(),
-            name: "Akello Grace".to_string(),
-            age: 36,
-        },
-        PatientResponse {
-            clinic_number: "CLN-000002".to_string(),
-            name: "Okello James".to_string(),
-            age: 8,
-        },
-    ];
-    Json(patients)
+    let today = Local::now().date_naive();
+    let patients = example_patients(today).expect("the example patients are valid");
+    Json(patients.iter().map(|p| to_response(p, today)).collect())
 }
 
 #[tokio::main]
